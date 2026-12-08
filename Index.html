@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deal Analyzer v2</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:1100px;margin:20px auto;padding:0 16px;background:#f5f6f8;color:#222}
+ .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+ .card{background:#fff;border-radius:10px;padding:16px;margin:14px 0;box-shadow:0 1px 3px #0002}
+ label{display:block;font-size:13px;color:#555}
+ input,textarea{width:100%;padding:7px;margin-top:3px;box-sizing:border-box;border:1px solid #ccc;border-radius:6px}
+ button{padding:10px 16px;border:0;border-radius:6px;background:#1a6ef0;color:#fff;cursor:pointer;margin:4px 4px 0 0}
+ button.alt{background:#666}
+ .tabs button{background:#ddd;color:#222}.tabs button.on{background:#1a6ef0;color:#fff}
+ .res{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+ .res div{background:#eef3ff;padding:10px;border-radius:8px}
+ .res b{display:block;font-size:20px}
+ .good{color:#0a8a3a}.bad{color:#c0262d}.warn{color:#b86e00}
+ table{width:100%;border-collapse:collapse;font-size:14px}
+ td,th{padding:6px;border-bottom:1px solid #ddd;text-align:left}
+ .hide{display:none}
+ small{color:#777}
+</style>
+</head>
+<body>
+<h1>Deal Analyzer</h1>
+
+<div class="card">
+ <label>RentCast API key (stored only in this browser)<input id="apikey" type="password" placeholder="paste your key"></label>
+ <button class="alt" onclick="saveKey()">Save key</button>
+</div>
+
+<div class="tabs">
+ <button id="t1" class="on" onclick="tab(1)">Single deal</button>
+ <button id="t2" onclick="tab(2)">Off-market leads</button>
+</div>
+
+<!-- ============ SINGLE DEAL ============ -->
+<div id="p1">
+<div class="card"><h3>Property</h3><div class="grid">
+ <label>Address (street, city, state, zip)<input id="address"></label>
+ <label>Lot / Block<input id="lotblock"></label>
+ <label>Listing / asking price ($)<input id="listing" type="number"></label>
+ <label>Square footage<input id="sqft" type="number"></label>
+ <label>Estimated repairs ($)<input id="repairs" type="number" value="0"></label>
+ <label>Your ARV override ($, optional)<input id="arvOverride" type="number"></label>
+ <label>Your market value ($, optional)<input id="mvOverride" type="number"></label>
+ <label>Monthly rent ($)<input id="rent" type="number"></label>
+</div>
+<button onclick="lookup()">Look up address (RentCast)</button>
+<small id="lookupMsg"></small>
+</div>
+
+<div class="card hide" id="titleCard"><h3>Title and ownership check</h3><div class="res" id="titleRes"></div>
+<p><small>This is public record data, not a title search. Liens and encumbrances still need a title company.</small></p></div>
+
+<div class="card"><h3>Comps</h3>
+ <p>One per line: <code>sale price, square feet</code>. The lookup fills these in, or paste your own.</p>
+ <textarea id="comps" rows="5"></textarea>
+</div>
+
+<div class="card"><h3>Assumptions</h3><div class="grid">
+ <label>Holding months<input id="holdMonths" type="number" value="6"></label>
+ <label>Holding cost per month ($)<input id="holdCost" type="number" value="1000"></label>
+ <label>Selling costs (% of ARV)<input id="sellPct" type="number" value="8"></label>
+ <label>Down payment (%)<input id="down" type="number" value="25"></label>
+ <label>Interest rate (%)<input id="rate" type="number" value="7" step="0.1"></label>
+ <label>Loan term (years)<input id="term" type="number" value="30"></label>
+ <label>Property tax per year ($)<input id="tax" type="number" value="3000"></label>
+ <label>Insurance per year ($)<input id="ins" type="number" value="1500"></label>
+ <label>Vacancy (%)<input id="vac" type="number" value="5"></label>
+ <label>Maintenance (% of rent)<input id="maint" type="number" value="8"></label>
+ <label>Appreciation per year (%)<input id="appr" type="number" value="3"></label>
+</div></div>
+
+<button onclick="runSingle()">Run the numbers</button>
+<button class="alt" onclick="saveDeal()">Save deal</button>
+<button class="alt" onclick="exportCSV()">Export saved deals (CSV)</button>
+
+<div class="card hide" id="output"><h3>Results</h3><div class="res" id="res"></div><h2 id="verdict"></h2></div>
+<div class="card"><h3>Saved deals</h3><table id="saved"></table></div>
+</div>
+
+<!-- ============ OFF-MARKET ============ -->
+<div id="p2" class="hide">
+<div class="card">
+ <h3>Off-market leads</h3>
+ <p>Upload a CSV with these column headers: <code>address, asking, sqft, repairs, arv, rent</code>. Only <code>address</code> and <code>asking</code> are required. Leave <code>arv</code> blank to have it looked up, or to estimate from the comps box.</p>
+ <input type="file" id="leadFile" accept=".csv">
+ <label><input type="checkbox" id="useLookup"> Look up missing ARV and rent with RentCast (uses one to two API calls per lead)</label>
+ <button onclick="runLeads()">Run all leads</button>
+ <button class="alt" onclick="exportLeads()">Export ranked results (CSV)</button>
+ <p><small id="leadMsg"></small></p>
+</div>
+<div class="card"><table id="leadTable"></table></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const n=id=>parseFloat($(id).value)||0;
+const money=x=>'$'+Math.round(x).toLocaleString();
+let last=null, leadRows=[], leadResults=[];
+
+/* ---------- settings and tabs ---------- */
+$('apikey').value=localStorage.getItem('rcKey')||'';
+function saveKey(){localStorage.setItem('rcKey',$('apikey').value.trim());alert('Key saved in this browser.');}
+function tab(i){
+ $('p1').classList.toggle('hide',i!==1);$('p2').classList.toggle('hide',i!==2);
+ $('t1').classList.toggle('on',i===1);$('t2').classList.toggle('on',i===2);
+}
+
+/* ---------- RentCast calls ---------- */
+async function rc(path,params){
+ const key=localStorage.getItem('rcKey');
+ if(!key)throw new Error('Add your RentCast API key first.');
+ const url='https://api.rentcast.io/v1/'+path+'?'+new URLSearchParams(params);
+ const r=await fetch(url,{headers:{'X-Api-Key':key,'accept':'application/json'}});
+ if(!r.ok)throw new Error('RentCast error '+r.status);
+ return r.json();
+}
+
+async function lookup(){
+ const addr=$('address').value.trim();
+ if(!addr){$('lookupMsg').textContent='Enter an address first.';return;}
+ $('lookupMsg').textContent='Looking up...';
+ try{
+  const [val,rentEst,rec]=await Promise.all([
+   rc('avm/value',{address:addr}),
+   rc('avm/rent/long-term',{address:addr}),
+   rc('properties',{address:addr})
+  ]);
+  if(val.price)$('mvOverride').value=Math.round(val.price);
+  if(val.price&&!$('arvOverride').value)$('arvOverride').value=Math.round(val.price);
+  if(rentEst.rent)$('rent').value=Math.round(rentEst.rent);
+  const comps=(val.comparables||[]).filter(c=>c.price&&c.squareFootage);
+  if(comps.length)$('comps').value=comps.map(c=>c.price+', '+c.squareFootage).join('\n');
+  const p=Array.isArray(rec)?rec[0]:rec;
+  if(p){
+   if(p.squareFootage)$('sqft').value=p.squareFootage;
+   showTitle(p);
+  }
+  $('lookupMsg').textContent='Done. Review the filled numbers, then run the analysis.';
+ }catch(e){$('lookupMsg').textContent=e.message;}
+}
+
+function showTitle(p){
+ const owner=(p.owner&&p.owner.names&&p.owner.names.join(', '))||'Not on record';
+ const mail=p.owner&&p.owner.mailingAddress&&p.owner.mailingAddress.formattedAddress||'';
+ const ownerOccupied=p.ownerOccupied;
+ const lastSale=p.lastSaleDate?p.lastSaleDate.slice(0,10):'Unknown';
+ const lastPrice=p.lastSalePrice?money(p.lastSalePrice):'Unknown';
+ let years=null;
+ if(p.lastSaleDate)years=((Date.now()-new Date(p.lastSaleDate))/31557600000);
+ const flags=[];
+ if(ownerOccupied===false)flags.push('Absentee owner');
+ if(years&&years>10)flags.push('Owned over 10 years');
+ if(p.owner&&p.owner.type==='Organization')flags.push('Owned by an entity');
+ const tax=p.taxAssessments?Object.values(p.taxAssessments).pop():null;
+ $('titleCard').classList.remove('hide');
+ $('titleRes').innerHTML=
+ `<div>Owner<b>${owner}</b></div>`+
+ `<div>Mailing address<b>${mail||'Not on record'}</b></div>`+
+ `<div>Last sale<b>${lastSale}</b>${lastPrice}</div>`+
+ `<div>Latest tax assessment<b>${tax?money(tax.value):'Unknown'}</b></div>`+
+ `<div>Signals<b class="warn">${flags.length?flags.join(', '):'None found'}</b></div>`;
+}
+
+/* ---------- the math (shared) ---------- */
+function compsPPSF(text){
+ const rows=text.split('\n').map(l=>l.split(',').map(parseFloat)).filter(r=>r.length>=2&&r[0]>0&&r[1]>0);
+ if(!rows.length)return 0;
+ return rows.reduce((s,r)=>s+r[0]/r[1],0)/rows.length;
+}
+
+function analyze(d,a){
+ // d: listing, sqft, repairs, arv, mv, rent, compsText   a: assumptions
+ const ppsf=compsPPSF(d.compsText||'');
+ const arv=d.arv||ppsf*d.sqft;
+ const mv=d.mv||arv;
+ const maxOffer=arv*0.7-d.repairs;
+ const sell=arv*a.sellPct/100;
+ const hold=a.holdMonths*a.holdCost;
+ const flipProfit=arv-d.listing-d.repairs-hold-sell;
+ const down=d.listing*a.down/100;
+ const loan=d.listing-down;
+ const r=a.rate/100/12,N=a.term*12;
+ const pmt=r?loan*r/(1-Math.pow(1+r,-N)):loan/N;
+ const eff=d.rent*(1-a.vac/100);
+ const monthly=eff-d.rent*a.maint/100-a.tax/12-a.ins/12-pmt;
+ const annual=monthly*12;
+ const invested=down+d.repairs;
+ const coc=invested?annual/invested*100:0;
+ let bal=loan;for(let i=0;i<60;i++){bal=bal*(1+r)-pmt;}
+ const futureValue=arv*Math.pow(1+a.appr/100,5);
+ const equityGain=(futureValue-bal)-(arv-loan);
+ const rent5=annual*5+equityGain-futureValue*a.sellPct/100;
+ const vsMarket=mv?((d.listing-mv)/mv*100):0;
+ let verdict;
+ if(flipProfit<=0&&rent5<=0)verdict='Pass';
+ else verdict=rent5>flipProfit?'Rent':'Sell';
+ return {arv,mv,maxOffer,flipProfit,monthly,coc,rent5,vsMarket,passes70:d.listing<=maxOffer,verdict};
+}
+
+function assumptions(){
+ return {holdMonths:n('holdMonths'),holdCost:n('holdCost'),sellPct:n('sellPct'),down:n('down'),rate:n('rate'),term:n('term'),tax:n('tax'),ins:n('ins'),vac:n('vac'),maint:n('maint'),appr:n('appr')};
+}
+
+/* ---------- single deal ---------- */
+function runSingle(){
+ const d={listing:n('listing'),sqft:n('sqft'),repairs:n('repairs'),arv:n('arvOverride'),mv:n('mvOverride'),rent:n('rent'),compsText:$('comps').value};
+ const x=analyze(d,assumptions());
+ last={address:$('address').value,lotblock:$('lotblock').value,listing:d.listing,arv:x.arv,mv:x.mv,maxOffer:x.maxOffer,flipProfit:x.flipProfit,monthly:x.monthly,coc:x.coc,rent5:x.rent5};
+ $('output').classList.remove('hide');
+ $('res').innerHTML=
+ `<div>ARV<b>${money(x.arv)}</b></div>`+
+ `<div>Market value<b>${money(x.mv)}</b></div>`+
+ `<div>Listing vs market<b class="${x.vsMarket<=0?'good':'bad'}">${x.vsMarket.toFixed(1)}%</b></div>`+
+ `<div>Max offer (70% rule)<b>${money(x.maxOffer)}</b></div>`+
+ `<div>Passes 70% rule?<b class="${x.passes70?'good':'bad'}">${x.passes70?'Yes':'No'}</b></div>`+
+ `<div>Flip profit<b class="${x.flipProfit>0?'good':'bad'}">${money(x.flipProfit)}</b></div>`+
+ `<div>Rental cash flow / month<b class="${x.monthly>0?'good':'bad'}">${money(x.monthly)}</b></div>`+
+ `<div>Cash-on-cash return<b>${x.coc.toFixed(1)}%</b></div>`+
+ `<div>5-year rental total<b>${money(x.rent5)}</b></div>`;
+ const msg={Pass:'Verdict: pass on this deal.',Rent:'Verdict: renting looks better than selling.',Sell:'Verdict: flipping and selling looks better than renting.'}[x.verdict];
+ $('verdict').innerHTML=`<span class="${x.verdict==='Pass'?'bad':'good'}">${msg}</span>`;
+}
+function getDeals(){return JSON.parse(localStorage.getItem('deals')||'[]');}
+function saveDeal(){if(!last)runSingle();const d=getDeals();d.push(last);localStorage.setItem('deals',JSON.stringify(d));render();}
+function del(i){const d=getDeals();d.splice(i,1);localStorage.setItem('deals',JSON.stringify(d));render();}
+function render(){
+ const d=getDeals();
+ $('saved').innerHTML='<tr><th>Address</th><th>Lot/Block</th><th>Listing</th><th>ARV</th><th>Flip profit</th><th>Cash flow/mo</th><th></th></tr>'+
+ d.map((x,i)=>`<tr><td>${x.address}</td><td>${x.lotblock}</td><td>${money(x.listing)}</td><td>${money(x.arv)}</td><td>${money(x.flipProfit)}</td><td>${money(x.monthly)}</td><td><a href="#" onclick="del(${i});return false">remove</a></td></tr>`).join('');
+}
+function exportCSV(){
+ const d=getDeals();if(!d.length)return;
+ const keys=Object.keys(d[0]);
+ download('deals.csv',[keys.join(',')].concat(d.map(x=>keys.map(k=>JSON.stringify(x[k]??'')).join(','))).join('\n'));
+}
+function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));a.download=name;a.click();}
+
+/* ---------- off-market leads ---------- */
+function parseCSV(text){
+ const rows=[];let cur=[],f='',q=false;
+ for(let i=0;i<text.length;i++){
+  const c=text[i];
+  if(q){if(c=='"'&&text[i+1]=='"'){f+='"';i++;}else if(c=='"')q=false;else f+=c;}
+  else if(c=='"')q=true;
+  else if(c==','){cur.push(f);f='';}
+  else if(c=='\n'){cur.push(f);rows.push(cur);cur=[];f='';}
+  else if(c!='\r')f+=c;
+ }
+ if(f||cur.length){cur.push(f);rows.push(cur);}
+ return rows;
+}
+$('leadFile').addEventListener('change',e=>{
+ const f=e.target.files[0];if(!f)return;
+ const rd=new FileReader();
+ rd.onload=()=>{
+  const rows=parseCSV(rd.result.trim());
+  const keys=rows[0].map(k=>k.trim().toLowerCase());
+  leadRows=rows.slice(1).filter(r=>r.some(x=>x.trim())).map(r=>{const o={};keys.forEach((k,i)=>o[k]=(r[i]||'').trim());return o;});
+  $('leadMsg').textContent=leadRows.length+' leads loaded. Click Run all leads.';
+ };
+ rd.readAsText(f);
+});
+
+async function runLeads(){
+ if(!leadRows.length){$('leadMsg').textContent='Upload a CSV first.';return;}
+ const a=assumptions(),useLookup=$('useLookup').checked;
+ leadResults=[];
+ for(let i=0;i<leadRows.length;i++){
+  const L=leadRows[i];
+  $('leadMsg').textContent='Running lead '+(i+1)+' of '+leadRows.length+'...';
+  let arv=parseFloat(L.arv)||0,rent=parseFloat(L.rent)||0,sqft=parseFloat(L.sqft)||0,note='';
+  if(useLookup&&L.address&&(!arv||!rent)){
+   try{
+    if(!arv){const v=await rc('avm/value',{address:L.address});arv=v.price||0;}
+    if(!rent){const r=await rc('avm/rent/long-term',{address:L.address});rent=r.rent||0;}
+   }catch(e){note=e.message;}
+  }
+  const d={listing:parseFloat(L.asking)||0,sqft,repairs:parseFloat(L.repairs)||0,arv,mv:arv,rent,compsText:$('comps').value};
+  const x=analyze(d,a);
+  const best=Math.max(x.flipProfit,x.rent5);
+  leadResults.push({address:L.address,asking:d.listing,arv:x.arv,maxOffer:x.maxOffer,passes70:x.passes70,flipProfit:x.flipProfit,monthly:x.monthly,coc:x.coc,verdict:x.verdict,best,note});
+ }
+ leadResults.sort((p,q)=>q.best-p.best);
+ $('leadMsg').textContent='Done. Ranked by best profit, flip or rent.';
+ $('leadTable').innerHTML='<tr><th>#</th><th>Address</th><th>Asking</th><th>ARV</th><th>Max offer</th><th>70% rule</th><th>Flip profit</th><th>Cash flow/mo</th><th>CoC %</th><th>Verdict</th></tr>'+
+  leadResults.map((x,i)=>`<tr><td>${i+1}</td><td>${x.address}${x.note?' <small>('+x.note+')</small>':''}</td><td>${money(x.asking)}</td><td>${money(x.arv)}</td><td>${money(x.maxOffer)}</td><td class="${x.passes70?'good':'bad'}">${x.passes70?'Pass':'Fail'}</td><td class="${x.flipProfit>0?'good':'bad'}">${money(x.flipProfit)}</td><td class="${x.monthly>0?'good':'bad'}">${money(x.monthly)}</td><td>${x.coc.toFixed(1)}</td><td><b>${x.verdict}</b></td></tr>`).join('');
+}
+function exportLeads(){
+ if(!leadResults.length)return;
+ const keys=Object.keys(leadResults[0]);
+ download('ranked-leads.csv',[keys.join(',')].concat(leadResults.map(x=>keys.map(k=>JSON.stringify(x[k]??'')).join(','))).join('\n'));
+}
+render();
+</script>
+</body>
+</html>
